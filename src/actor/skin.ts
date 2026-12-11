@@ -193,7 +193,7 @@ function loadClip(raw: ActorFile['idle']): Clip {
 
 /** Feet sit a little under y=0 in the bind pose. Lift so the soles meet the ground. */
 export const ACTOR_LIFT = 0.05
-export const ACTOR_SCALE = 1.8
+export const ACTOR_SCALE = 0.55
 
 /**
  * Immersed breath, shared by the HUD ring, the belly, and the mouth.
@@ -733,7 +733,7 @@ export class Actor {
    * `immersed` is the HUD-down idle. Stand, sit, and lie then play on the breath-ring clock.
    * `nowMs` is the same clock the HUD ring uses.
    */
-  advance(dt: number, walking: boolean, immersed = false, running = false, nowMs = 0): void {
+  advance(dt: number, walking: boolean, immersed = false, running = false, nowMs = 0, stride = 1): void {
     const moving = walking || running
     const jumping = this.jumpAmt > 0.001 && !moving
     if ((jumping || this.jumpAmt > 0.001) && this.danceKind) {
@@ -834,7 +834,7 @@ export class Actor {
     this.idleRate += (rateGoal - this.idleRate) * (1 - Math.exp(-dt / 0.4))
     this.idleT += dt * this.idleRate
     if (this.idle.duration > 0 && this.idleT >= this.idle.duration) this.idleT %= this.idle.duration
-    this.walkT += dt * (1 + this.runBlend * 1.4)
+    this.walkT += dt * stride * (1 + this.runBlend * 0.35)
     if (this.walk.duration > 0 && this.walkT >= this.walk.duration) this.walkT %= this.walk.duration
     this.compose()
   }

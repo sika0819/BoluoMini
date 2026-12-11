@@ -1,11 +1,14 @@
 /**
- * Walk the meadow. Feet follow the ground. The pond and the outer rim stop the step.
+ * Walk the campfire grass. Feet follow the ground.
+ * Stones, the fire, and the lip of the island stop the step.
  */
-import { campfireBlocks } from './campfire'
-import { height, shoreDist, WALK_R, type SceneKind } from './island'
+import { sampleHeight } from './campfire-height'
+import type { SceneKind } from './island'
+import { onMeadow } from './walk-mask'
 
 export const EYE_HEIGHT = 1.7
-export const MOVE_SPEED = 6
+/** The diorama is a few metres across, so the old meadow jog would cross it at once. */
+export const MOVE_SPEED = 1.8
 export const STICK_YAW_SPEED = 45
 
 export interface Solid {
@@ -21,14 +24,11 @@ export interface Solid {
 }
 
 export function footY(lx: number, lz: number): number {
-  return height(lx, lz)
+  return sampleHeight(lx, lz)
 }
 
 export function canOccupy(lx: number, lz: number, _fromX = lx, _fromZ = lz, _solids: Solid[] = []): boolean {
-  if (lx * lx + lz * lz > WALK_R * WALK_R) return false
-  if (shoreDist(lx, lz) < 0.85) return false
-  if (campfireBlocks(lx, lz)) return false
-  return true
+  return onMeadow(lx, lz)
 }
 
 export function buildSolids(_scene: SceneKind | string): Solid[] {

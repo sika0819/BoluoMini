@@ -75,6 +75,8 @@ const audioDir = join(root, 'public/audio')
 if (existsSync(audioDir)) cpSync(audioDir, join(dist, 'audio'), { recursive: true })
 const actorDir = join(root, 'public/actor')
 if (existsSync(actorDir)) cpSync(actorDir, join(dist, 'actor'), { recursive: true })
+const sceneDir = join(root, 'public/scene')
+if (existsSync(sceneDir)) cpSync(sceneDir, join(dist, 'scene'), { recursive: true })
 
 const gameJson = JSON.stringify({
   deviceOrientation: 'portrait',
@@ -89,6 +91,7 @@ function emit(platform, extra) {
   cpSync(join(dist, 'oil'), join(dir, 'oil'), { recursive: true })
   if (existsSync(join(dist, 'audio'))) cpSync(join(dist, 'audio'), join(dir, 'audio'), { recursive: true })
   if (existsSync(join(dist, 'actor'))) cpSync(join(dist, 'actor'), join(dir, 'actor'), { recursive: true })
+  if (existsSync(join(dist, 'scene'))) cpSync(join(dist, 'scene'), join(dir, 'scene'), { recursive: true })
   writeFileSync(join(dir, 'game.json'), gameJson)
   if (extra) writeFileSync(join(dir, 'project.config.json'), JSON.stringify(extra, null, 2))
 }

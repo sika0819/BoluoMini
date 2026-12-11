@@ -1,22 +1,23 @@
 import { createHost } from '../host'
 import { Renderer, type Tier } from '../gl/renderer'
 import { periodUtc, skyBodies } from '../gl/astro'
-import { skyLook, weatherGoal } from '../gl/sky'
-import { identity, lookAt, multiply, perspective } from '../gl/math'
+import { pixelSkyLook, weatherGoal } from '../gl/sky'
+import { identity, lookAt, multiply, orthoFrame } from '../gl/math'
 import { ACTOR_LIFT, ACTOR_SCALE, actorMatrix, loadActor, type Actor } from '../actor/skin'
-import { LENS_BACK, aimCamera, driveCamera, lensSlot, mascotFollow, steer, type Body } from '../actor/drive'
+import { LENS_BACK, STAND_IN_FRONT, aimCamera, driveCamera, lensSlot, mascotFollow, steer, type Body } from '../actor/drive'
 import { createCatchlights, updateCatchlights } from '../actor/highlight'
 import { Wardrobe } from '../actor/costume'
 import { outfitById, readOwned, readWorn, writeOwned, writeWorn } from '../game/outfits'
 import { Ambience } from './audio'
 import { Round } from './round'
-import { TourPilot, type DanceKind } from './tourMotion'
+import { TOUR_WALK, TourPilot, type DanceKind } from './tourMotion'
 import { ALBUMS, BOOT_VIDEO, TRACKS } from './catalog'
 import { BankDownload } from './download'
-import { WALK_R } from '../scene/island'
+import { PIXEL_EYE_LIFT, PIXEL_LOOK_LIFT, PIXEL_ORTHO_WIDTH, PIXEL_SPAWN, PIXEL_WALK_R } from '../scene/campfire-height'
 import { buildSolids, canOccupy, footY, tryMove, type Solid } from '../scene/collide'
-import { buildWorld, SCENE_SPAWN, type MeshData, type WorldMeshes } from '../scene/world'
-import { aimFlame, campfireFlame, campfireLight } from '../scene/campfire'
+import { buildWorld, type MeshData, type WorldMeshes } from '../scene/world'
+import { worldFromCampfire } from '../scene/pixel-world'
+import { campfireLight } from '../scene/campfire'
 import { screenToStage, stageFit } from '../ui/fit'
 import { bindNet, cachedSession, currentUser, enterGuest, guestLoginOpen, loginDouyinCode, loginWechatCode, logoutSession } from '../net/account'
 import { deviceClock, deviceGeo, fetchLiveSky, handDegrees, readClock, type LiveSky } from '../net/live'
@@ -91,17 +92,25 @@ export function start(): void {
 
   let solids: Solid[] = buildSolids('meadow')
   const savedPos = readPos(host)
-  const savedOnLand = savedPos != null
-    && Math.hypot(savedPos.x, savedPos.z) < WALK_R
+  const campLayout = host.storageGet('boluo.layout') === 'fire-beside'
+  if (!campLayout) host.storageSet('boluo.layout', 'fire-beside')
+  const savedOnLand = campLayout && savedPos != null
+    && Math.hypot(savedPos.x, savedPos.z) < PIXEL_WALK_R
     && canOccupy(savedPos.x, savedPos.z, savedPos.x, savedPos.z, solids)
   const body: Body = {
-    x: savedOnLand && savedPos ? savedPos.x : SCENE_SPAWN.x,
-    z: savedOnLand && savedPos ? savedPos.z : SCENE_SPAWN.z,
-    yaw: savedOnLand && savedPos ? savedPos.yaw : SCENE_SPAWN.yaw,
-    camYaw: savedOnLand && savedPos ? savedPos.yaw : SCENE_SPAWN.yaw,
+    x: savedOnLand && savedPos ? savedPos.x : PIXEL_SPAWN.x,
+    z: savedOnLand && savedPos ? savedPos.z : PIXEL_SPAWN.z,
+    yaw: savedOnLand && savedPos ? savedPos.yaw : PIXEL_SPAWN.yaw,
+    camYaw: savedOnLand && savedPos ? savedPos.yaw : PIXEL_SPAWN.yaw,
   }
   // Outside a round the stick drives this lens. The pineapple walks to a slot in front of it.
-  const anchor: Body = { x: body.x, z: body.z, yaw: body.yaw, camYaw: body.camYaw }
+  const standAhead = LENS_BACK - STAND_IN_FRONT
+  const anchor: Body = {
+    x: body.x + Math.sin(body.camYaw) * standAhead,
+    z: body.z + Math.cos(body.camYaw) * standAhead,
+    yaw: body.yaw,
+    camYaw: body.camYaw,
+  }
   const glints = createCatchlights()
   const round = new Round()
   let huntAim = false
@@ -182,7 +191,8 @@ export function start(): void {
   let fireLevel = fireGoal
   let fireFrom = fireGoal
   let fireT = 1
-  const flame = campfireFlame()
+  let campBuf: ArrayBuffer | null = null
+  void host.download('scene/campfire.bin').then((buf) => { campBuf = buf }).catch(() => { campBuf = new ArrayBuffer(0) })
   let music = num(host.storageGet('boluo.music'), 0.8)
   let fx = num(host.storageGet('boluo.fx'), 0.8)
   ambience.setVolumes(music, fx)
@@ -305,7 +315,7 @@ export function start(): void {
     const wy = pineFeet + ACTOR_LIFT + actor.groundLift() + hopH + s * local.y + extraY
     const wz = body.z + s * (-syaw * local.x + cyaw * local.z)
     lookAt(viewEye, viewAt, [0, 1, 0], camView)
-    perspective(Math.PI / 3, viewW / Math.max(1, viewH), 0.15, 2800, camProj)
+    orthoFrame(PIXEL_ORTHO_WIDTH, viewW / Math.max(1, viewH), 0.08, 80, camProj)
     multiply(camProj, camView, camViewProj)
     const m = camViewProj
     const cx = m[0] * wx + m[4] * wy + m[8] * wz + m[12]
@@ -670,7 +680,7 @@ export function start(): void {
       const goal = weatherGoal(weather, level)
       const k = 1 - Math.exp(-dt * 1.7)
       blend.rain += (goal.rain - blend.rain) * k
-      blend.wind += (goal.wind - blend.wind) * k
+      blend.wind += (goal.wind - blend.wind) * (1 - Math.exp(-dt * 0.45))
       const fogGoal = preset.fogDensity * goal.fogScale + goal.fogAdd
       blend.fog += (fogGoal - blend.fog) * k
       blend.mist += (goal.mist - blend.mist) * k
@@ -735,8 +745,8 @@ export function start(): void {
         if (Math.abs(face) < 0.5) {
           const moved = slide(
             body.x, body.z,
-            body.x + Math.sin(body.yaw) * 1.15 * dt,
-            body.z + Math.cos(body.yaw) * 1.15 * dt,
+            body.x + Math.sin(body.yaw) * TOUR_WALK * dt,
+            body.z + Math.cos(body.yaw) * TOUR_WALK * dt,
           )
           body.x = moved.x
           body.z = moved.z
@@ -754,7 +764,7 @@ export function start(): void {
           const face = Math.atan2(dx, dz)
           const turn = Math.atan2(Math.sin(face - body.yaw), Math.cos(face - body.yaw))
           body.yaw += turn * (1 - Math.exp(-dt / 0.1))
-          const stepLen = Math.min(dist, 1.15 * dt)
+          const stepLen = Math.min(dist, TOUR_WALK * dt)
           const moved = slide(body.x, body.z, body.x + (dx / dist) * stepLen, body.z + (dz / dist) * stepLen)
           body.x = moved.x
           body.z = moved.z
@@ -793,7 +803,7 @@ export function start(): void {
         const face = Math.atan2(hop.x1 - body.x, hop.z1 - body.z)
         const turn = Math.atan2(Math.sin(face - body.yaw), Math.cos(face - body.yaw))
         body.yaw += turn * (1 - Math.exp(-dt / 0.55))
-        hopH = Math.sin(u * Math.PI) * 0.95
+        hopH = Math.sin(u * Math.PI) * 0.26
         if (u >= 1) {
           if (canOccupy(hop.x1, hop.z1, body.x, body.z, solids)) {
             body.x = hop.x1
@@ -808,12 +818,12 @@ export function start(): void {
         hopU = 0
       } else hopU = 0
       // Gait follows the distance travelled this frame, not the chart or the stick.
-      // A stroll is about 1.2 m/s and a run about 2.6 m/s. Stopped legs stay still.
+      // A stroll is about 0.75 m/s and a run about 1.2 m/s on this island.
       const speed = Math.hypot(body.x - fromX, body.z - fromZ) / Math.max(dt, 1e-4)
-      if (speed > 0.3) walking = true
-      else if (speed < 0.12) walking = false
-      if (speed > 1.9) running = true
-      else if (speed < 1.5) running = false
+      if (speed > 0.2) walking = true
+      else if (speed < 0.08) walking = false
+      if (speed > 1.0) running = true
+      else if (speed < 0.78) running = false
       if (!walking) running = false
       if (tourPhase === 'off' && stickHeld && speed > 0.3) {
         roamMove += dt
@@ -845,7 +855,7 @@ export function start(): void {
       }
       const sinceBoot = now - boot
       const progress = Math.min(1, sinceBoot / 1200)
-      if (!uncovered && (progress >= 1 || sinceBoot >= UNCOVER_MS)) {
+      if (!uncovered && (progress >= 1 || sinceBoot >= UNCOVER_MS) && campBuf) {
         // Paint the HUD once before the world build, which blocks the first frame.
         if (!worldHold) worldHold = true
         else {
@@ -853,7 +863,7 @@ export function start(): void {
           renderer.loadLeaf('oil/brush.png')
           renderer.loadFace('actor/face.png')
           renderer.loadFire()
-          world = buildWorld('meadow')
+          world = campBuf.byteLength > 32 ? worldFromCampfire(campBuf) : buildWorld('meadow')
           ambience.setScene('meadow')
           if (!host.uiOnScreen) uiTex = renderer.uploadUi(uiCanvas)
           uncovered = true
@@ -912,7 +922,8 @@ export function start(): void {
       actor?.setJump(hop ? Math.sin(hopU * Math.PI) : 0)
       actor?.setSpeaking(shell.isSpeaking(), shell.speakPhase())
       const immersed = tourPhase === 'off' && now - lastInput > IDLE_MS
-      actor?.advance(dt, walking, immersed, running, now)
+      const stride = walking ? Math.max(0.4, Math.min(1.45, speed / 1.15)) : 1
+      actor?.advance(dt, walking, immersed, running, now, stride)
       if (actor?.takeWaveEnd() && gesture === 'wave') {
         gesture = 'stand'
         waveHeld = true
@@ -937,16 +948,16 @@ export function start(): void {
       const npcFeet = footY(anchor.x, anchor.z)
       const chaseEye = [
         body.x - Math.sin(body.camYaw) * LENS_BACK,
-        feet + 3.2,
+        feet + PIXEL_EYE_LIFT,
         body.z - Math.cos(body.camYaw) * LENS_BACK,
       ]
-      const chaseAt = [body.x, feet + 0.9, body.z]
+      const chaseAt = [body.x, feet + PIXEL_LOOK_LIFT, body.z]
       const npcEye = [
         anchor.x - Math.sin(anchor.camYaw) * LENS_BACK,
-        npcFeet + 3.2,
+        npcFeet + PIXEL_EYE_LIFT,
         anchor.z - Math.cos(anchor.camYaw) * LENS_BACK,
       ]
-      const npcAt = [anchor.x, npcFeet + 0.9, anchor.z]
+      const npcAt = [anchor.x, npcFeet + PIXEL_LOOK_LIFT, anchor.z]
       const eye = [
         npcEye[0] + (chaseEye[0] - npcEye[0]) * chaseK,
         npcEye[1] + (chaseEye[1] - npcEye[1]) * chaseK,
@@ -993,10 +1004,6 @@ export function start(): void {
       }
       const items: { mesh: MeshData; model: Float32Array }[] = []
       for (const mesh of scene.pieces) push(mesh, items)
-      if (fireLevel > 0.004) {
-        aimFlame(flame, eye[0], eye[2])
-        push(flame, items)
-      }
       if (blend.rain > 0.03) push(scene.rain, items)
       if (actor) {
         actorMatrix(actorModel, body.x, feet, body.z, body.yaw, actor.groundLift() + hopH)
@@ -1024,7 +1031,7 @@ export function start(): void {
           if (mesh.role === 'ground' || mesh.role === 'tree') push(mesh, outline)
         }
       }
-      const look = skyLook(period)
+      const look = pixelSkyLook(period)
       const wetFog = [
         look.hor[0] * 0.55 + 0.18,
         look.hor[1] * 0.55 + 0.2,
@@ -1057,7 +1064,7 @@ export function start(): void {
         moonCos: bodies.moonCos,
         sunColor,
         fogColor,
-        fogDensity: blend.fog,
+        fogDensity: blend.fog * 6 + 0.004 + blend.mist * 0.02,
         shadeSteps: tier === 'low' ? 3 : 4,
         time: now / 1000,
         tier: uncovered ? tier : 'low',
@@ -1075,6 +1082,7 @@ export function start(): void {
         look: outfitById(preview || worn)?.look ?? 0,
         fire: fireLevel,
         firePos: campfireLight(),
+        orthoWidth: PIXEL_ORTHO_WIDTH,
         items,
         outline,
       }, { texture: host.uiOnScreen ? null : uiTex, alpha: 1 })

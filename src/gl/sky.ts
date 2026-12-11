@@ -50,6 +50,39 @@ export function skyLook(period: number): SkyLook {
   return LOOKS[i]
 }
 
+/** Same four periods, inked to sit with the campfire diorama. */
+const PIXEL_LOOKS: SkyLook[] = [
+  {
+    zen: hex(0x2a4c78), mid: hex(0x4e7eae), low: hex(0xc4a07a),
+    hor: hex(0xe4c49a), horSun: hex(0xf0d2a4), disc: hex(0xffe6b0),
+    cloudLit: hex(0xf4e2c4), cloudMid: hex(0xd8b89a), cloudSh: hex(0x7a88b4), cloudDeep: hex(0x4e5c88),
+    night: 0,
+  },
+  {
+    zen: hex(0x245894), mid: hex(0x3c78b8), low: hex(0x8eb4d4),
+    hor: hex(0xc5d4e2), horSun: hex(0xdce8f2), disc: hex(0xfff3c8),
+    cloudLit: hex(0xf4f7fb), cloudMid: hex(0xd5e2f0), cloudSh: hex(0x8aa4c8), cloudDeep: hex(0x5e7eaa),
+    night: 0,
+  },
+  {
+    zen: hex(0x3a3878), mid: hex(0x8a5088), low: hex(0xd07858),
+    hor: hex(0xe89048), horSun: hex(0xf0b060), disc: hex(0xffd898),
+    cloudLit: hex(0xf0b878), cloudMid: hex(0xd07078), cloudSh: hex(0x5c4888), cloudDeep: hex(0x342858),
+    night: 0.2,
+  },
+  {
+    zen: hex(0x0c1024), mid: hex(0x1a2244), low: hex(0x3a3458),
+    hor: hex(0x5c4038), horSun: hex(0x8a5840), disc: hex(0xc8b89a),
+    cloudLit: hex(0x6a5878), cloudMid: hex(0x3a3458), cloudSh: hex(0x221c38), cloudDeep: hex(0x12101c),
+    night: 1,
+  },
+]
+
+export function pixelSkyLook(period: number): SkyLook {
+  const i = Math.max(0, Math.min(PIXEL_LOOKS.length - 1, period))
+  return PIXEL_LOOKS[i]
+}
+
 /** Targets the frame lerps toward. Densities stay in this island's scale, not the reference scene's. */
 export interface WeatherGoal {
   rain: number
@@ -67,7 +100,7 @@ export function weatherGoal(weather: 'clear' | 'cloud' | 'rain' | 'fog' | 'wind'
     const rain = [0, 0.34, 0.7, 1][t]
     return {
       rain,
-      wind: [0.32, 0.55, 0.95, 1.45][t],
+      wind: 0,
       fogScale: 1,
       fogAdd: [0, 0.0015, 0.003, 0.0055][t],
       mist: [0, 0.28, 0.14, 0.04][t],
@@ -77,7 +110,7 @@ export function weatherGoal(weather: 'clear' | 'cloud' | 'rain' | 'fog' | 'wind'
   if (weather === 'fog') {
     return {
       rain: 0,
-      wind: 0.16,
+      wind: 0,
       fogScale: 1,
       fogAdd: [0, 0.0045, 0.008, 0.012][t],
       mist: [0, 0.48, 0.72, 0.92][t],
@@ -87,7 +120,7 @@ export function weatherGoal(weather: 'clear' | 'cloud' | 'rain' | 'fog' | 'wind'
   if (weather === 'wind') {
     return {
       rain: 0,
-      wind: [0.22, 0.72, 1.25, 2.05][t],
+      wind: [0, 0.42, 0.68, 0.95][t],
       fogScale: 1 - 0.22 * t,
       fogAdd: 0,
       mist: 0,
@@ -97,7 +130,7 @@ export function weatherGoal(weather: 'clear' | 'cloud' | 'rain' | 'fog' | 'wind'
   if (weather === 'cloud') {
     return {
       rain: 0,
-      wind: 0.42,
+      wind: 0,
       fogScale: 1.25,
       fogAdd: 0.0004,
       mist: 0.06,
@@ -106,7 +139,7 @@ export function weatherGoal(weather: 'clear' | 'cloud' | 'rain' | 'fog' | 'wind'
   }
   return {
     rain: 0,
-    wind: 0.28,
+    wind: 0,
     fogScale: 1,
     fogAdd: 0,
     mist: 0,

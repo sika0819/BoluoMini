@@ -9,6 +9,8 @@ uniform mat4 uModel;
 uniform highp float uTime;
 uniform mediump float uWind;
 uniform mediump float uRain;
+uniform mediump float uFire;
+uniform mediump float uInkPx;
 uniform mediump vec3 uEye;
 varying vec3 vNormal;
 #ifdef GL_FRAGMENT_PRECISION_HIGH
@@ -281,6 +283,71 @@ void main() {
     gl_Position = uViewProj * vec4(p, 1.0);
     return;
   }
+  if (aKind > 22.5 && aKind < 23.5) {
+    vec3 center = pos;
+    float tag = aUv.y;
+    if (uWind > 0.02 && tag > 1.5) {
+      float flow = uTime * 0.85;
+      float s = uWind;
+      center.x += wave(center.z * 5.0 + flow) * 0.032 * s;
+      center.z += wave(center.x * 4.0 - flow * 0.85) * 0.020 * s;
+    } else if (uWind > 0.02 && tag > 0.5) {
+      float gust = wave(uTime * 1.05 + center.x * 1.15 + center.z * 0.72);
+      float tip = clamp(0.35 + center.y * 0.8, 0.25, 1.0);
+      float amp = uWind * 0.07 * tip;
+      center.x += gust * amp;
+      center.z += gust * 0.65 * amp;
+    } else if (uWind > 0.02 && center.y > 0.45) {
+      float gust = wave(uTime * 1.05 + center.x * 1.15 + center.z * 0.72);
+      float tip = clamp(center.y / 1.15, 0.0, 1.0);
+      float amp = uWind * 0.09 * tip;
+      center.x += gust * amp;
+      center.z += gust * 0.65 * amp;
+    }
+    vec3 toCam = uEye - center;
+    float dist = length(toCam);
+    toCam = dist > 0.001 ? toCam / dist : vec3(0.0, 0.0, 1.0);
+    vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), toCam) + vec3(0.0001, 0.0, 0.0));
+    float px = max(uInkPx, 0.008);
+    vec3 p = center + right * aUv.x * px * 0.42 + toCam * px * 0.35;
+    vWorld = p;
+    vNormal = toCam;
+    vColor = aColor;
+    vKind = aKind;
+    vUv = aUv;
+    gl_Position = uViewProj * vec4(p, 1.0);
+    return;
+  }
+  if (aKind > 19.5 && aKind < 22.5) {
+    bool water = (aKind > 20.5 && aKind < 21.5)
+      || (aColor.b > aColor.r + 0.008 && aColor.b > aColor.g * 0.8);
+    bool flame = !water && aColor.r > 0.45 && aColor.b < 0.22
+      && distance(aPos, vec3(-1.1086, 0.83, 1.222)) < 0.55;
+    bool canopy = aColor.g > aColor.r + 0.04 && aColor.g > aColor.b + 0.04 && aColor.g > 0.12 && aPos.y > 0.7;
+    bool trunk = aColor.r > 0.12 && aColor.r < 0.45 && aColor.g > 0.04 && aColor.g < aColor.r * 0.85
+      && aColor.b < aColor.g * 0.75 && aPos.y > 0.05 && aPos.y < 1.7;
+    bool tuft = aColor.g > 0.35 && aColor.r > 0.28 && aColor.b < 0.2 && aColor.g + 0.1 > aColor.r;
+    if (water && uWind > 0.02) {
+      float flow = uTime * 0.85;
+      float s = uWind;
+      pos.x += wave(aPos.z * 5.0 + flow) * 0.032 * s;
+      pos.z += wave(aPos.x * 4.0 - flow * 0.85) * 0.020 * s;
+      pos.y += wave(aPos.x * 6.0 + aPos.z * 3.0 + flow * 1.3) * 0.014 * s;
+    } else if (flame && uFire > 0.04) {
+      float flick = wave(uTime * 10.0 + aPos.x * 28.0 + aPos.z * 16.0);
+      pos.y += 0.025 + flick * 0.07;
+      pos.x += wave(uTime * 7.0 + aPos.y * 14.0) * 0.028;
+      pos.z += wave(uTime * 6.0 + aPos.x * 10.0) * 0.018;
+    } else if (uWind > 0.02 && (tuft || canopy || trunk)) {
+      float tip = trunk ? clamp(aPos.y / 1.15, 0.0, 1.0)
+        : canopy ? clamp((aPos.y - 0.55) / 1.5, 0.2, 1.0)
+        : clamp(0.35 + aPos.y * 0.8, 0.25, 1.0);
+      float gust = wave(uTime * 1.05 + aPos.x * 1.15 + aPos.z * 0.72);
+      float amp = uWind * (canopy ? 0.12 : trunk ? 0.09 : 0.07) * tip;
+      pos.x += gust * amp;
+      pos.z += gust * 0.65 * amp;
+    }
+  }
   vec4 world = uModel * vec4(pos, 1.0);
   vWorld = world.xyz;
   vNormal = mat3(uModel) * aNormal;
@@ -337,6 +404,58 @@ uniform sampler2D uLeaf;
 uniform sampler2D uFace;
 uniform vec3 uFirePos;
 uniform float uFire;
+uniform float uWind;
+uniform float uPixel;
+
+float softLight(float b, float s) {
+  return s < 0.5
+    ? b - (1.0 - 2.0 * s) * b * (1.0 - b)
+    : b + (2.0 * s - 1.0) * (sqrt(max(b, 0.0)) - b);
+}
+float bayer4(vec2 p) {
+  vec2 f = floor(mod(p, 4.0));
+  float v = 0.0;
+  if (f.y < 1.0) v = f.x < 1.0 ? 0.0 : f.x < 2.0 ? 8.0 : f.x < 3.0 ? 2.0 : 10.0;
+  else if (f.y < 2.0) v = f.x < 1.0 ? 12.0 : f.x < 2.0 ? 4.0 : f.x < 3.0 ? 14.0 : 6.0;
+  else if (f.y < 3.0) v = f.x < 1.0 ? 3.0 : f.x < 2.0 ? 11.0 : f.x < 3.0 ? 1.0 : 9.0;
+  else v = f.x < 1.0 ? 15.0 : f.x < 2.0 ? 7.0 : f.x < 3.0 ? 13.0 : 5.0;
+  return v / 16.0;
+}
+vec3 filmic(vec3 x) {
+  x = max(x, vec3(0.0)) * 1.15;
+  vec3 a = x * (6.2 * x + 0.5);
+  vec3 b = x * (6.2 * x + 1.7) + 0.06;
+  return clamp(a / b, 0.0, 1.0);
+}
+vec3 campIrradiance(vec3 n, vec3 pos) {
+  vec3 sunL = normalize(uSunDir);
+  float day = smoothstep(-0.08, 0.55, sunL.y);
+  float wrap = clamp(dot(n, sunL) * 0.65 + 0.35, 0.0, 1.0);
+  vec3 sunCol = mix(vec3(0.25, 0.32, 0.62), uSunColor, day);
+  vec3 key = sunCol * (0.12 + 0.72 * day) * wrap;
+  vec3 rimL = normalize(vec3(-0.9954, 0.0935, -0.0226));
+  vec3 rim = vec3(0.04, 0.18, 0.28) * clamp(dot(n, rimL), 0.0, 1.0) * mix(0.35, 0.75, day);
+  vec3 fp = uFirePos - pos;
+  float fd = length(fp);
+  float flick = 0.78 + 0.22 * sin(uTime * 10.0 + pos.x * 8.0 + pos.z * 5.0);
+  vec3 fire = vec3(0.95, 0.36, 0.04) * (1.6 * flick * uFire / (0.4 + fd * fd))
+    * clamp(dot(n, fp / max(fd, 0.001)), 0.0, 1.0);
+  vec3 amb = mix(vec3(0.04, 0.05, 0.09), vec3(0.13, 0.16, 0.13), day);
+  return amb + key + rim + fire;
+}
+vec3 grassRamp(float t) {
+  if (t < 0.075) return vec3(0.0037, 0.0286, 0.0026);
+  if (t < 0.225) return vec3(0.0061, 0.0383, 0.0059);
+  if (t < 0.4545) return vec3(0.0109, 0.0865, 0.0080);
+  if (t < 0.8) return vec3(0.1483, 0.2365, 0.0249);
+  return vec3(0.9560, 0.4735, 0.0908);
+}
+vec3 waterRamp(float t) {
+  if (t < 0.042) return vec3(0.0092, 0.0143, 0.0460);
+  if (t < 0.0682) return vec3(0.0128, 0.0206, 0.0705);
+  if (t < 0.1045) return vec3(0.1153, 0.0888, 0.0630);
+  return vec3(0.1934, 0.1631, 0.0494);
+}
 
 float cloudSdf(vec2 uv) {
   vec2 p = uv * 2.0 - 1.0;
@@ -422,6 +541,18 @@ float shoreStep(float a, float b, float x) {
   float t = clamp((x - a) / (b - a), 0.0, 1.0);
   return t * t * (3.0 - 2.0 * t);
 }
+float campFog(vec3 p) {
+  float dist = length(p - uEye);
+  float fog = 1.0 - exp(-uFogDensity * dist);
+  if (uMist > 0.02) {
+    float h = max(p.y * 0.55, 0.0);
+    float n = waterVnoise(p.xz * 0.22 + vec2(0.92, 0.39) * uTime * 0.08);
+    float hf = exp(-h * mix(1.4, 0.55, clamp(uMist, 0.0, 1.0)));
+    float veil = hf * (0.72 + 0.28 * n) * uMist;
+    fog = max(fog, veil * (0.55 + 0.45 * (1.0 - exp(-dist * 0.18))));
+  }
+  return fog;
+}
 
 void main() {
   bool stroke = (vKind > 12.5 && vKind < 14.5) || (vKind > 8.5 && vKind < 9.5);
@@ -431,8 +562,48 @@ void main() {
     if (mark.g < 0.32) discard;
   }
   vec3 n = normalize(vNormal);
-  if ((vKind > 1.5 && vKind < 2.5) || (vKind > 5.5 && vKind < 6.5) || (vKind > 7.5 && vKind < 8.5) || (vKind > 9.5 && vKind < 12.5)) {
+  if ((vKind > 1.5 && vKind < 2.5) || (vKind > 5.5 && vKind < 6.5) || (vKind > 7.5 && vKind < 8.5) || (vKind > 9.5 && vKind < 12.5) || (vKind > 19.5 && vKind < 22.5)) {
     if (!gl_FrontFacing) n = -n;
+  }
+  if (vKind > 22.5 && vKind < 23.5) {
+    if (vUv.y < 0.5) discard;
+    vec3 ink = vec3(0.012, 0.016, 0.022);
+    gl_FragColor = vec4(mix(ink, uFogColor, clamp(campFog(vWorld), 0.0, 0.75)), 1.0);
+    return;
+  }
+  if (vKind > 19.5 && vKind < 22.5) {
+    vec3 irr = campIrradiance(n, vWorld);
+    float luma = clamp(dot(irr, vec3(0.25, 0.52, 0.23)), 0.0, 1.0);
+    float dither = bayer4(gl_FragCoord.xy);
+    float band = vKind < 20.5 ? 0.2 : 0.2167;
+    float shaped = mix(luma, softLight(luma, dither), band);
+    vec3 col;
+    if (vKind < 21.5) {
+      vec3 ramp = vKind < 20.5 ? grassRamp(shaped) : waterRamp(shaped);
+      vec3 litBase = vKind < 20.5
+        ? vec3(0.1446, 0.4644, 0.0768) * irr
+        : vec3(0.131, 0.131, 0.131) * irr;
+      col = mix(ramp, litBase, vKind < 20.5 ? 0.675 : 0.5);
+    } else {
+      float q = floor(clamp((luma - 0.18) * 2.4, 0.0, 0.999) * 3.0 + dither) / 3.0;
+      float light = mix(0.36, 1.12, q);
+      col = vColor * light;
+      bool stream = vColor.b > vColor.r + 0.008 && vColor.b > vColor.g * 0.8;
+      if (stream) {
+        float gust = clamp(uWind, 0.0, 1.0);
+        float flow = pow(0.5 + 0.5 * sin(vWorld.x * 5.5 + vWorld.z * 3.2 - uTime * 0.85), 1.6) * gust;
+        col = vColor * mix(1.0, 0.72, gust) + vec3(0.10, 0.28, 0.46) * flow;
+      }
+      vec2 fireXZ = vWorld.xz - uFirePos.xz;
+      if (vColor.r > 0.4 && vColor.b < 0.25 && dot(fireXZ, fireXZ) < 0.5) {
+        if (uFire < 0.04) discard;
+        col *= 0.7 + 0.45 * (0.5 + 0.5 * sin(uTime * 12.0 + vWorld.y * 16.0));
+      }
+    }
+    col = filmic(col);
+    col = mix(col, uFogColor, clamp(campFog(vWorld), 0.0, 0.92));
+    gl_FragColor = vec4(col, 1.0);
+    return;
   }
   vec3 albedo = vColor;
   if (vKind > 14.5 && vKind < 15.5) {
@@ -565,9 +736,24 @@ void main() {
     float barkSpecies = floor((vKind - 9.0) * 5.0 + 0.5);
     if (barkSpecies > 0.5 && barkSpecies < 1.5) ndl = ndl * 0.18 + 0.84;
   }
-  vec3 lit = mix(vec3(0.46, 0.56, 0.66), uSunColor, ndl);
+  float dayLit = smoothstep(-0.08, 0.55, normalize(uSunDir).y);
+  float wrapLit = clamp(dot(n, normalize(uSunDir)) * 0.6 + 0.4, 0.0, 1.0);
+  vec3 campLit = mix(vec3(0.32, 0.38, 0.52), vec3(0.78, 0.84, 0.62), dayLit) * (0.42 + 0.58 * wrapLit);
+  vec3 toFire = uFirePos - vWorld;
+  float fireDist = length(toFire);
+  float fireFlick = 0.8 + 0.2 * sin(uTime * 10.0);
+  campLit += vec3(1.0, 0.42, 0.06) * (0.85 * fireFlick * uFire / (0.45 + fireDist * fireDist))
+    * clamp(dot(n, toFire / max(fireDist, 0.001)), 0.0, 1.0);
+  vec3 lit = uPixel > 0.5 ? campLit : mix(vec3(0.46, 0.56, 0.66), uSunColor, ndl);
   lit *= mix(1.0, 0.28, clamp(uDim, 0.0, 1.0));
   vec3 col = unlit ? albedo : albedo * lit;
+  if (uPixel > 0.5 && !unlit) {
+    float shade = clamp(dot(n, normalize(uSunDir)) * 0.75 + 0.25, 0.0, 1.0);
+    float q = floor(clamp(shade, 0.0, 0.999) * 3.0 + bayer4(gl_FragCoord.xy)) / 3.0;
+    vec3 cool = mix(vec3(0.34, 0.40, 0.55), vec3(0.48, 0.56, 0.42), dayLit);
+    vec3 warm = mix(vec3(0.62, 0.70, 0.84), vec3(1.08, 1.02, 0.88), dayLit);
+    col = albedo * mix(cool, warm, q);
+  }
   if (vKind > 15.5 && vKind < 16.5) col = mix(col, albedo, dot(vUv, vUv) < 2.0 ? 0.34 : 0.22);
   if (vKind < 0.5 && uRain > 0.02) {
     col += vec3(0.62, 0.7, 0.78) * pow(ndl, 10.0) * uRain * 0.2;
@@ -594,7 +780,7 @@ void main() {
     float line = (1.0 - smoothstep(0.0, 0.06, abs(depth - 0.015))) * step(0.42, waterVnoise(wpos * 0.55 + 9.1));
     col = mix(col, vec3(0.82, 0.94, 1.0), line * 0.55);
   }
-  if (uFire > 0.001 && (vKind < 2.5 || (vKind > 5.5 && vKind < 16.5) || vKind > 17.5)) {
+  if (uPixel < 0.5 && uFire > 0.001 && (vKind < 2.5 || (vKind > 5.5 && vKind < 16.5) || vKind > 17.5)) {
     vec3 toF = uFirePos - vWorld;
     float fd = length(toF);
     float atten = clamp(1.0 - fd * (1.0 / 14.0), 0.0, 1.0);
@@ -605,16 +791,10 @@ void main() {
     vec3 surface = (vKind > 0.5 && vKind < 1.5) ? col : albedo;
     col += surface * vec3(1.0, 0.42, 0.08) * wrap * atten * uFire * flick * 1.15;
   }
-  float dist = length(vWorld - uEye);
-  float fog = 1.0 - exp(-uFogDensity * dist);
-  if (uMist > 0.02) {
-    float h = max(vWorld.y - (uEye.y - 1.7), 0.0);
-    float n = waterVnoise(vWorld.xz * 0.08 + vec2(0.92, 0.39) * uTime * 0.12);
-    float hf = exp(-h * mix(0.7, 0.28, clamp(uMist, 0.0, 1.0)));
-    fog = max(fog, hf * (0.6 + 0.4 * n) * uMist * (1.0 - exp(-dist * 0.08)));
-  }
+  float fog = campFog(vWorld);
   if (vKind > 2.5 && vKind < 3.5) fog *= 0.22;
   if (vKind > 16.5 && vKind < 17.5) fog *= 0.12;
+  if (uPixel > 0.5) col = filmic(col);
   col = mix(col, uFogColor, clamp(fog, 0.0, 0.92));
   gl_FragColor = vec4(col, alpha);
 }
@@ -664,6 +844,7 @@ uniform vec3 uCloudLit;
 uniform vec3 uCloudMid;
 uniform vec3 uCloudSh;
 uniform float uCover;
+uniform float uPixel;
 
 float hash(vec2 p) {
 #ifdef GL_FRAGMENT_PRECISION_HIGH
@@ -715,6 +896,14 @@ float fbmRing(vec2 p) {
 
 void main() {
   vec3 dir = normalize(uForward + uRight * (vClip.x * uAspect * uTan) + uUp * (vClip.y * uTan));
+  if (uPixel > 0.5) {
+    // The ortho lens looks down, so a true ray barely clears the horizon.
+    // Stretch the visible sky from the island edge up toward the zenith.
+    float el = mix(-0.12, 1.05, clamp((vClip.y + 0.08) / 1.05, 0.0, 1.0));
+    float az = atan(dir.z, dir.x);
+    float ce = cos(el);
+    dir = vec3(ce * cos(az), sin(el), ce * sin(az));
+  }
   vec3 sun = normalize(uSunDir);
   float el = asin(clamp(dir.y, -1.0, 1.0));
   float e = max(el, 0.0);
@@ -787,8 +976,10 @@ void main() {
   vec3 moonCol = mix(vec3(0.16, 0.17, 0.24), vec3(0.93, 0.94, 0.90), mix(1.0, lit, night));
   c = mix(c, moonCol, mix(lit, 1.0, night) * moonMask);
   c = mix(c, c * vec3(0.55, 0.6, 0.68), uRain * 0.72);
-  c = mix(c, mix(uHor, vec3(0.78, 0.82, 0.86), 0.45), uMist * (1.0 - smoothstep(0.02, 0.55, e)) * 0.65);
+  float skyMist = uMist * mix(1.0, 0.62, smoothstep(0.02, 1.05, e));
+  c = mix(c, vec3(0.80, 0.86, 0.90), skyMist * 0.88);
   c += vec3(0.45, 0.52, 0.66) * uFlash;
+  if (uPixel > 0.5) c = floor(clamp(c, 0.0, 1.0) * 6.0 + 0.5) / 6.0;
   gl_FragColor = vec4(c, 1.0);
 }
 `

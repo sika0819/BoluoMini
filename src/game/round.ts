@@ -1,10 +1,10 @@
+import { sampleHeight } from '../scene/campfire-height'
 import { Builder, KIND_BEAT, type MeshData, type RGB } from '../scene/mesh'
-import { groundContact, groundHeight } from '../scene/world'
 
 const BURST = 0.4
-/** Matches ringMesh. Local Y is already a lift along the ring normal. */
-const RING_OUTER = 1.05
-const RING_Y = 0.08
+/** Matches ringMesh. Local Y is already a lift above the grass. */
+const RING_OUTER = 0.5
+const RING_Y = 0.05
 /** Gap kept above neighbouring triangles, in metres. */
 const RING_CLEAR = 0.05
 const RING_SAMPLES = 32
@@ -49,7 +49,7 @@ interface Burst {
 function ringMesh(color: RGB): MeshData {
   const b = new Builder()
   const seg = 28
-  const inner = 0.62
+  const inner = 0.28
   const outer = RING_OUTER
   const y = RING_Y
   for (let i = 0; i < seg; i++) {
@@ -66,61 +66,38 @@ function ringMesh(color: RGB): MeshData {
   return b.finish(false, true)
 }
 
-/** Lay the ring on the ground triangle. Its Y axis is that triangle's normal. */
+/** Lay the ring flat on the campfire grass. The old meadow height buried it. */
 function put(m: Float32Array, x: number, z: number, s: number): void {
-  const g = groundContact(x, z)
-  let tx = 1 - g.nx * g.nx
-  let ty = -g.ny * g.nx
-  let tz = -g.nz * g.nx
-  let tlen = Math.hypot(tx, ty, tz)
-  if (tlen < 1e-4) {
-    tx = -g.nz
-    ty = 0
-    tz = g.nx
-    tlen = Math.hypot(tx, ty, tz) || 1
-  }
-  tx /= tlen
-  ty /= tlen
-  tz /= tlen
-  const bx = g.ny * tz - g.nz * ty
-  const by = g.nz * tx - g.nx * tz
-  const bz = g.nx * ty - g.ny * tx
-  // The ring center is local (0, RING_Y, 0). Keep that point on (x, z)
-  // and only lift straight up, so a slope does not slide the landing mark.
+  const y = sampleHeight(x, z)
   let lift = 0
-  for (let pass = 0; pass < 4; pass++) {
-    const transX = x - g.nx * s * RING_Y
-    const transY = g.y + lift
-    const transZ = z - g.nz * s * RING_Y
+  for (let pass = 0; pass < 3; pass++) {
     let deficit = 0
     for (let i = 0; i < RING_SAMPLES; i++) {
       const a = (i / RING_SAMPLES) * Math.PI * 2
-      const c = Math.cos(a)
-      const sn = Math.sin(a)
-      const xw = transX + (tx * c * RING_OUTER + g.nx * RING_Y + bx * sn * RING_OUTER) * s
-      const yw = transY + (ty * c * RING_OUTER + g.ny * RING_Y + by * sn * RING_OUTER) * s
-      const zw = transZ + (tz * c * RING_OUTER + g.nz * RING_Y + bz * sn * RING_OUTER) * s
-      const gap = groundHeight(xw, zw) + RING_CLEAR - yw
+      const xw = x + Math.cos(a) * RING_OUTER * s
+      const zw = z + Math.sin(a) * RING_OUTER * s
+      const yw = y + lift + RING_Y * s
+      const gap = sampleHeight(xw, zw) + RING_CLEAR - yw
       if (gap > deficit) deficit = gap
     }
     if (deficit <= 0) break
     lift += deficit
   }
-  m[0] = tx * s
-  m[1] = ty * s
-  m[2] = tz * s
+  m[0] = s
+  m[1] = 0
+  m[2] = 0
   m[3] = 0
-  m[4] = g.nx * s
-  m[5] = g.ny * s
-  m[6] = g.nz * s
+  m[4] = 0
+  m[5] = s
+  m[6] = 0
   m[7] = 0
-  m[8] = bx * s
-  m[9] = by * s
-  m[10] = bz * s
+  m[8] = 0
+  m[9] = 0
+  m[10] = s
   m[11] = 0
-  m[12] = x - g.nx * s * RING_Y
-  m[13] = g.y + lift
-  m[14] = z - g.nz * s * RING_Y
+  m[12] = x
+  m[13] = y + lift
+  m[14] = z
   m[15] = 1
 }
 

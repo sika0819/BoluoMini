@@ -141,7 +141,7 @@ export const LENS_BACK = 7
  * The lens looks 7 m ahead and downward. This slot sits on that view,
  * so the body is centered and a little farther from the camera.
  */
-const STAND_IN_FRONT = 5.2
+export const STAND_IN_FRONT = 5.2
 /** Signed offset from the look point. Negative stands between the lens and the look point. */
 const LEAD = STAND_IN_FRONT - LENS_BACK
 
@@ -156,7 +156,7 @@ export function lensSlot(player: Body): { x: number; z: number } {
 const WALK_SPEED = MOVE_SPEED * 0.42
 /** Run back when the stick is up and the pineapple was left far behind. */
 const RUN_SPEED = MOVE_SPEED * 1.35
-const RUN_BACK = 2.2
+const RUN_BACK = 0.85
 const ARRIVE = 0.22
 /** Ease a leftover gap after the body has been carried with the lens. */
 const CARRY_TC = 0.12

@@ -43,6 +43,17 @@ export function multiply(a: Float32Array, b: Float32Array, out: Float32Array): v
   }
 }
 
+/** Orthographic frame. `width` is the horizontal world size, matching the blend camera. */
+export function orthoFrame(
+  width: number, aspect: number, near: number, far: number, out: Float32Array,
+): void {
+  const halfW = width * 0.5
+  const halfH = halfW / Math.max(0.001, aspect)
+  const shiftX = 0.005 * width
+  const shiftY = 0.049 * halfH * 2
+  ortho(-halfW + shiftX, halfW + shiftX, -halfH + shiftY, halfH + shiftY, near, far, out)
+}
+
 export function ortho(
   left: number, right: number, bottom: number, top: number, near: number, far: number, out: Float32Array,
 ): void {

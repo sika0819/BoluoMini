@@ -1,8 +1,8 @@
 import type { Host } from '../host/types'
 import { stageFit } from '../ui/fit'
-import { identity, lookAt, multiply, perspective } from './math'
+import { identity, lookAt, multiply, orthoFrame, perspective } from './math'
 import { FIRE_FS, FIRE_VS, FORWARD_FS, FORWARD_VS, SKY_FS, SKY_VS } from '../oil/shaders'
-import { skyLook } from './sky'
+import { pixelSkyLook, skyLook } from './sky'
 import type { MeshData } from '../scene/world'
 
 export type Tier = 'low' | 'mid' | 'high'
@@ -56,6 +56,8 @@ export interface FrameState {
   fire: number
   /** World position of the campfire point light. */
   firePos: number[]
+  /** Horizontal world size of the orthographic frame. 0 keeps the perspective lens. */
+  orthoWidth: number
   items: DrawItem[]
   outline: DrawItem[]
 }
@@ -127,6 +129,12 @@ export class Renderer {
   private fragHigh = true
   private uiTexW = 0
   private uiTexH = 0
+  private pixelFbo: WebGLFramebuffer | null = null
+  private pixelColor: WebGLTexture | null = null
+  private pixelDepth: WebGLRenderbuffer | null = null
+  private pixelW = 0
+  private pixelH = 0
+  private pixelProg: Program | null = null
   readonly ready: boolean
 
   constructor(private host: Host) {
@@ -279,13 +287,23 @@ export class Renderer {
     const canvas = this.host.screen
     const w = Math.max(2, canvas.width)
     const h = Math.max(2, canvas.height)
+    const pixel = frame.orthoWidth > 0
+    const pw = pixel ? Math.max(32, Math.floor(w / 4)) : w
+    const ph = pixel ? Math.max(16, Math.round(pw * h / Math.max(1, w))) : h
     lookAt(frame.eye, frame.target, [0, 1, 0], this.view)
-    perspective(Math.PI / 3, w / h, 0.15, 2800, this.proj)
+    if (pixel) orthoFrame(frame.orthoWidth, w / h, 0.08, 80, this.proj)
+    else perspective(Math.PI / 3, w / h, 0.15, 2800, this.proj)
     multiply(this.proj, this.view, this.viewProj)
 
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
-    gl.viewport(0, 0, canvas.width, canvas.height)
-    gl.clearColor(frame.fogColor[0], frame.fogColor[1], frame.fogColor[2], 1)
+    if (pixel) {
+      this.ensurePixel(pw, ph)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.pixelFbo)
+      gl.viewport(0, 0, pw, ph)
+    } else {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+      gl.viewport(0, 0, canvas.width, canvas.height)
+    }
+    gl.clearColor(pixel ? 0.012 : frame.fogColor[0], pixel ? 0.016 : frame.fogColor[1], pixel ? 0.038 : frame.fogColor[2], 1)
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
     gl.enable(gl.DEPTH_TEST)
     gl.depthFunc(gl.LEQUAL)
@@ -293,13 +311,14 @@ export class Renderer {
     gl.enable(gl.CULL_FACE)
     gl.cullFace(gl.BACK)
 
-    this.drawSky(frame, w, h)
+    this.drawSky(frame, pixel ? pw : w, pixel ? ph : h)
     this.drawShaded(frame, false)
     this.drawFire(frame)
     this.drawShaded(frame, true)
     gl.enable(gl.CULL_FACE)
     gl.disable(gl.BLEND)
     gl.depthMask(true)
+    if (pixel) this.blitPixel(canvas.width, canvas.height)
 
     if (ui.texture && ui.alpha > 0) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null)
@@ -313,9 +332,74 @@ export class Renderer {
     gl.enable(gl.DEPTH_TEST)
   }
 
+  private ensurePixel(w: number, h: number): void {
+    if (this.pixelFbo && this.pixelW === w && this.pixelH === h) return
+    const gl = this.gl
+    if (this.pixelFbo) {
+      gl.deleteFramebuffer(this.pixelFbo)
+      gl.deleteTexture(this.pixelColor)
+      gl.deleteRenderbuffer(this.pixelDepth)
+    }
+    const tex = gl.createTexture()!
+    gl.bindTexture(gl.TEXTURE_2D, tex)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+    const depth = gl.createRenderbuffer()!
+    gl.bindRenderbuffer(gl.RENDERBUFFER, depth)
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, w, h)
+    const fbo = gl.createFramebuffer()!
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo)
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0)
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth)
+    this.pixelFbo = fbo
+    this.pixelColor = tex
+    this.pixelDepth = depth
+    this.pixelW = w
+    this.pixelH = h
+  }
+
+  private blitPixel(w: number, h: number): void {
+    const gl = this.gl
+    if (!this.pixelProg) {
+      this.pixelProg = link(gl, `
+        attribute vec2 aPos;
+        varying vec2 vUv;
+        void main() {
+          vUv = aPos * 0.5 + 0.5;
+          gl_Position = vec4(aPos, 0.0, 1.0);
+        }
+      `, `
+        precision mediump float;
+        varying vec2 vUv;
+        uniform sampler2D uColor;
+        void main() {
+          gl_FragColor = texture2D(uColor, vUv);
+        }
+      `, ['aPos'])
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    gl.viewport(0, 0, w, h)
+    gl.disable(gl.DEPTH_TEST)
+    gl.disable(gl.BLEND)
+    gl.useProgram(this.pixelProg.program)
+    gl.activeTexture(gl.TEXTURE0)
+    gl.bindTexture(gl.TEXTURE_2D, this.pixelColor)
+    gl.uniform1i(this.pixelProg.uniforms.uColor, 0)
+    const loc = this.pixelProg.attribs.aPos
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.quad)
+    for (let i = 0; i < this.attribCount; i++) gl.disableVertexAttribArray(i)
+    gl.enableVertexAttribArray(loc)
+    gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0)
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+  }
+
   private drawSky(frame: FrameState, w: number, h: number): void {
     const gl = this.gl
-    const look = skyLook(frame.period)
+    const pixel = frame.orthoWidth > 0
+    const look = pixel ? pixelSkyLook(frame.period) : skyLook(frame.period)
     const v = this.view
     gl.depthMask(false)
     gl.disable(gl.CULL_FACE)
@@ -324,11 +408,13 @@ export class Renderer {
     gl.depthFunc(gl.LEQUAL)
     gl.useProgram(this.sky.program)
     const u = this.sky.uniforms
+    const aspect = w / Math.max(1, h)
     gl.uniform3f(u.uRight, v[0], v[4], v[8])
     gl.uniform3f(u.uUp, v[1], v[5], v[9])
     gl.uniform3f(u.uForward, -v[2], -v[6], -v[10])
-    gl.uniform1f(u.uAspect, w / Math.max(1, h))
-    gl.uniform1f(u.uTan, Math.tan(Math.PI / 6))
+    gl.uniform1f(u.uAspect, aspect)
+    gl.uniform1f(u.uTan, pixel ? (frame.orthoWidth * 0.5) / aspect / 7 : Math.tan(Math.PI / 6))
+    if (u.uPixel) gl.uniform1f(u.uPixel, pixel ? 1 : 0)
     gl.uniform3fv(u.uSunDir, frame.skySun)
     gl.uniform1f(u.uSunEl, frame.sun[1])
     gl.uniform3fv(u.uMoonDir, frame.moon)
@@ -382,6 +468,11 @@ export class Renderer {
     if (u.uLook) gl.uniform1f(u.uLook, frame.look || 0)
     if (u.uFirePos) gl.uniform3fv(u.uFirePos, frame.firePos ?? [0, 0, 0])
     if (u.uFire) gl.uniform1f(u.uFire, frame.fire || 0)
+    if (u.uPixel) gl.uniform1f(u.uPixel, frame.orthoWidth > 0 ? 1 : 0)
+    if (u.uInkPx) {
+      const px = frame.orthoWidth > 0 && this.pixelW > 0 ? frame.orthoWidth / this.pixelW : 0.02
+      gl.uniform1f(u.uInkPx, px)
+    }
     gl.activeTexture(gl.TEXTURE0)
     gl.bindTexture(gl.TEXTURE_2D, this.leaf)
     gl.uniform1i(u.uLeaf, 0)
